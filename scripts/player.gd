@@ -36,7 +36,12 @@ var invuln := 0.0
 var head: Node3D
 var cam: Camera3D
 var vm: Node3D
+var vm_rig: Node3D
 var vm_gun: Node3D
+var vm_cam: Camera3D
+var _overlay: SubViewportContainer
+var _sight: Node3D
+var arms := {}
 var muzzle_light: OmniLight3D
 var muzzle_mesh: MeshInstance3D
 var body := {}
@@ -54,6 +59,8 @@ var _sync_cd := 0.0
 var _revive_t := 0.0
 var _spin := 0.0
 var _flash_t := 0.0
+var _flash_frames := 1
+var _flash_mat: StandardMaterial3D
 var _head_h := 1.62
 
 var _net_pos := Vector3.ZERO
@@ -87,11 +94,12 @@ func _ready() -> void:
 		cam.current = true
 		vm = Node3D.new()
 		cam.add_child(vm)
-		Models.fp_arms(vm)
+		_setup_overlay()
 		muzzle_light = OmniLight3D.new()
 		muzzle_light.light_color = Color(1.0, 0.7, 0.35)
 		muzzle_light.omni_range = 7.0
 		muzzle_light.light_energy = 0.0
+		muzzle_light.layers = 3
 		cam.add_child(muzzle_light)
 		muzzle_light.position = Vector3(0.1, -0.1, -1.0)
 		muzzle_mesh = MeshInstance3D.new()
@@ -110,6 +118,12 @@ func _ready() -> void:
 		ft.fill_from = Vector2(0.5, 0.5)
 		ft.fill_to = Vector2(0.5, 0.0)
 		mm.albedo_texture = ft
+		var strip := Assets.texture(["fx/muzzle_flash_strip.png", "fx/muzzle_flash.png"])
+		if strip:
+			mm.albedo_texture = strip
+			_flash_frames = maxi(1, int(round(float(strip.get_width()) / maxf(1.0, strip.get_height()))))
+			mm.uv1_scale = Vector3(1.0 / _flash_frames, 1, 1)
+		_flash_mat = mm
 		mm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		mm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		mm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
@@ -119,7 +133,7 @@ func _ready() -> void:
 		_refresh_weapon()
 	else:
 		var c: Color = TEAM_COLORS[slot % TEAM_COLORS.size()]
-		body = Models.humanoid({"uniform": c, "vest": c.darkened(0.4), "skin": Color(0.75, 0.6, 0.5), "helmet": c.darkened(0.6), "boots": Color(0.1, 0.1, 0.1)})
+		body = Models.humanoid({"uniform": c, "vest": c.darkened(0.4), "skin": Color(0.75, 0.6, 0.5), "helmet": c.darkened(0.6), "boots": Color(0.1, 0.1, 0.1)}, false, "team")
 		add_child(body["root"])
 		name_tag = Label3D.new()
 		name_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -228,19 +242,122 @@ func _send_sync(delta: float) -> void:
 	net_state.rpc(global_position, rotation.y, pitch, w["id"], flags)
 
 # ================================================================= weapons
+## The gun and arms are drawn by a second camera on render layer 2, layered over
+## the main view, so they never clip into walls and keep a fixed field of view.
+func _setup_overlay() -> void:
+	_overlay = SubViewportContainer.new()
+	_overlay.stretch = true
+	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sv := SubViewport.new()
+	sv.transparent_bg = true
+	sv.msaa_3d = Viewport.MSAA_2X
+	sv.handle_input_locally = false
+	_overlay.add_child(sv)
+	game.ui.add_child(_overlay)
+	game.ui.move_child(_overlay, 0)
+	vm_cam = Camera3D.new()
+	vm_cam.cull_mask = 2
+	vm_cam.fov = 68.0
+	vm_cam.near = 0.01
+	vm_cam.far = 10.0
+	# copy the map's environment (sky = reflections + ambient) minus the background and the expensive passes
+	var env := Environment.new()
+	var wes: Array = game.world.find_children("*", "WorldEnvironment", true, false) if game.world else []
+	if wes.size() > 0 and wes[0].environment:
+		env = wes[0].environment.duplicate()
+	env.background_mode = Environment.BG_CLEAR_COLOR
+	env.fog_enabled = false
+	env.volumetric_fog_enabled = false
+	env.ssao_enabled = false
+	env.ssil_enabled = false
+	env.ssr_enabled = false
+	env.sdfgi_enabled = false
+	if env.sky:
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	else:
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.55, 0.55, 0.6)
+		env.ambient_light_sky_contribution = 0.0
+	env.ambient_light_energy = maxf(env.ambient_light_energy, 0.8)
+	vm_cam.environment = env
+	sv.add_child(vm_cam)
+	# fill light that only touches the viewmodel layer, so guns read at night
+	var fill := OmniLight3D.new()
+	fill.light_cull_mask = 2
+	fill.layers = 2
+	fill.light_energy = 0.9
+	fill.omni_range = 3.0
+	fill.position = Vector3(-0.6, 0.5, 0.3)
+	vm.add_child(fill)
+	cam.cull_mask = 0xFFFFF & ~2
+	# a camera only uses lights on its own layers: put the map's lights on layer 2 too
+	if game.world:
+		for l in game.world.find_children("*", "Light3D", true, false):
+			l.layers |= 2
+
+func _exit_tree() -> void:
+	if _overlay and is_instance_valid(_overlay):
+		_overlay.queue_free()
+
+func _arms_class(cls: String) -> String:
+	match cls:
+		"pistol", "shotgun", "launcher":
+			return cls
+	return "rifle"
+
 func _refresh_weapon() -> void:
 	var w: Dictionary = weapons[cur]
 	stat = WeaponDB.stat(w["id"], w["up"])
-	if vm_gun:
-		vm_gun.queue_free()
-	vm_gun = Models.gun(w["id"], w["up"])
-	vm.add_child(vm_gun)
 	if muzzle_mesh.get_parent():
 		muzzle_mesh.get_parent().remove_child(muzzle_mesh)
-	vm_gun.get_node("Muzzle").add_child(muzzle_mesh)
-	for m in vm.find_children("*", "MeshInstance3D", true, false):
-		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if vm_rig:
+		vm_rig.queue_free()
+	vm_rig = Node3D.new()
+	vm.add_child(vm_rig)
+	vm_gun = Models.gun(w["id"], w["up"])
+	arms = {}
+	var rig := Assets.scene(["arms/fp_%s.glb" % _arms_class(stat["cls"]), "arms/fp_arms.glb"])
+	if rig:
+		vm_rig.add_child(rig)
+		var mount: Node3D = Assets.find(rig, "GunMount")
+		if mount == null:
+			mount = Assets.attach_to_bone(rig, ["weapon"])
+		if mount == null:
+			mount = Assets.attach_to_bone(rig, ["righthand", "hand_r", "hand.r"])
+		if mount == null:
+			mount = rig
+		mount.add_child(vm_gun)
+		var ap := Assets.anim_player(rig)
+		arms = {"anim": ap, "clips": Assets.clip_map(ap), "real": true}
+		_arm_anim("draw", true)
+	else:
+		Models.fp_arms(vm_rig)
+		vm_rig.add_child(vm_gun)
+	Assets.find(vm_gun, "Muzzle").add_child(muzzle_mesh)
+	_sight = Assets.find(vm_gun, "Sight")
+	Assets.set_layers(vm_rig, 2)
+	Assets.no_shadows(vm_rig)
 	_spin = 0.0
+
+## First-person arm clip by name; restart = replay from the start (fire, reload).
+func _arm_anim(key: String, restart := false, length := 0.0) -> bool:
+	if not Assets.has_clip(arms, key):
+		return false
+	var ap: AnimationPlayer = arms["anim"]
+	var clip: String = arms["clips"][key]
+	var speed := 1.0
+	if length > 0.0:
+		var a := ap.get_animation(clip)
+		if a and a.length > 0.0:
+			speed = a.length / length
+	if restart:
+		ap.play(clip, 0.05, speed)
+		ap.seek(0.0, true)
+	elif ap.current_animation != clip:
+		ap.play(clip, 0.15, speed)
+	return true
 
 func _weapons(delta: float, blocked: bool) -> void:
 	fire_cd -= delta
@@ -308,6 +425,7 @@ func _switch(i: int) -> void:
 
 func _reload() -> void:
 	reload_t = stat["reload"] * (0.5 if perks.has("quick") else 1.0)
+	_arm_anim("reload", true, reload_t)
 	game.fx.sound("reload", null, -6.0)
 
 func _spread_dir(deg: float) -> Vector3:
@@ -320,9 +438,12 @@ func _fire() -> void:
 	var w: Dictionary = weapons[cur]
 	w["mag"] -= 1
 	fire_cd = 60.0 / stat["rpm"] * (0.75 if perks.has("double") else 1.0)
-	var muzzle: Vector3 = vm_gun.get_node("Muzzle").global_position
+	var muzzle: Vector3 = Assets.find(vm_gun, "Muzzle").global_position
+	_arm_anim("fire", true)
 	game.fx.sound(stat["snd"], null, -3.0, randf_range(0.94, 1.06))
 	_flash_t = 0.045
+	if _flash_frames > 1:
+		_flash_mat.uv1_offset.x = float(randi() % _flash_frames) / _flash_frames
 	var rec: float = stat["recoil"] * (0.55 if ads_t > 0.5 else 1.0) * (0.75 if crouching else 1.0)
 	pitch = clampf(pitch + deg_to_rad(rec * randf_range(0.6, 1.0)), -1.5, 1.5)
 	rotate_y(deg_to_rad(randf_range(-0.35, 0.35) * rec))
@@ -424,6 +545,7 @@ func _volt(from: Vector3, muzzle: Vector3, dir: Vector3) -> void:
 
 func _melee() -> void:
 	melee_t = 0.55
+	_arm_anim("melee", true)
 	game.fx.sound("swing", null, -6.0)
 	var q := PhysicsRayQueryParameters3D.create(cam.global_position, cam.global_position - cam.global_basis.z * 2.3, 1 | 4, [get_rid()])
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
@@ -711,17 +833,36 @@ func _process(delta: float) -> void:
 	_kick = move_toward(_kick, 0.0, delta * 0.6)
 	var hs := Vector2(velocity.x, velocity.z).length()
 	var bob := Vector3(sin(_bob) * 0.012, absf(cos(_bob)) * 0.014, 0) * clampf(hs / 5.0, 0, 1.5) * (1.0 - ads_t * 0.85)
-	var pos := HIP_POS.lerp(ADS_POS, ads_t) + bob + Vector3(0, 0, _kick)
+	var real_arms := arms.has("real")
+	var hip := Vector3.ZERO if real_arms else HIP_POS
+	var ads := ADS_POS if not real_arms else Vector3.ZERO
+	if _sight and is_instance_valid(_sight):
+		# put the Sight empty dead center, 0.3 m in front of the eye
+		var o := vm.global_transform.affine_inverse() * _sight.global_position
+		ads = Vector3(-o.x, -o.y, -0.3 - o.z)
+	var pos := hip.lerp(ads, ads_t) + bob + Vector3(0, 0, _kick)
 	var rot := Vector3(_kick * 2.0 - _sway.y * 0.002, -_sway.x * 0.002, 0)
-	if sprinting:
+	var anim_busy := false
+	if real_arms:
+		if reload_t > 0.0:
+			anim_busy = Assets.has_clip(arms, "reload")
+		elif melee_t > 0.0:
+			anim_busy = _arm_anim("melee")
+		elif switch_t > 0.0:
+			anim_busy = Assets.has_clip(arms, "draw")
+		elif sprinting:
+			anim_busy = _arm_anim("sprint")
+		elif fire_cd <= 0.0 or not Assets.has_clip(arms, "fire"):
+			_arm_anim("idle")
+	if sprinting and not anim_busy:
 		pos += Vector3(-0.05, -0.04, 0.02)
 		rot += Vector3(-0.35, 0.6, 0.2)
-	if reload_t > 0.0:
+	if reload_t > 0.0 and not anim_busy:
 		pos += Vector3(0, -0.12, 0.05)
 		rot += Vector3(-0.6, 0, 0.35)
-	if switch_t > 0.0:
+	if switch_t > 0.0 and not anim_busy:
 		pos.y -= switch_t * 0.6
-	if melee_t > 0.3:
+	if melee_t > 0.3 and not anim_busy:
 		pos += Vector3(-0.1, 0.05, -0.25)
 		rot += Vector3(0, 0.8, 0)
 	vm.position = vm.position.lerp(pos, clampf(delta * 20.0, 0, 1))
@@ -734,6 +875,11 @@ func _process(delta: float) -> void:
 	muzzle_mesh.visible = _flash_t > 0.0
 	muzzle_mesh.rotation.z = randf() * TAU
 	muzzle_light.light_energy = 3.0 if _flash_t > 0.0 else 0.0
+	if vm_cam:
+		vm_cam.global_transform = cam.global_transform
+		vm_cam.h_offset = cam.h_offset
+		vm_cam.v_offset = cam.v_offset
+		vm_cam.fov = lerpf(68.0, 52.0, ads_t)
 
 # ================================================================= puppet
 @rpc("authority", "call_remote", "unreliable_ordered")
@@ -760,7 +906,7 @@ func net_state(p: Vector3, yaw: float, pt: float, wid: String, flags: int) -> vo
 func fire_fx(from: Vector3, to: Vector3, snd: String) -> void:
 	var m := from
 	if puppet_gun and is_instance_valid(puppet_gun):
-		m = puppet_gun.get_node("Muzzle").global_position
+		m = Assets.find(puppet_gun, "Muzzle").global_position
 	game.fx.tracer(m, to)
 	game.fx.flash(m)
 	game.fx.sound(snd, m, 0.0, randf_range(0.95, 1.05), 120.0)
@@ -778,6 +924,24 @@ func _puppet(delta: float) -> void:
 	var r: Node3D = body["root"]
 	visible = pstate != "dead"
 	var hs := Vector2(velocity.x, velocity.z).length()
+	var down := pstate == "downed"
+	name_tag.text = display_name + ("\n+ DOWNED  -  REVIVE +" if down else "")
+	name_tag.modulate = Color(1, 0.3, 0.3) if down else (TEAM_COLORS[slot % TEAM_COLORS.size()] as Color).lightened(0.5)
+	if body.has("real"):
+		var played := false
+		if down:
+			played = Assets.play(body, "downed")
+		elif hs > 5.5:
+			played = Assets.play(body, "run")
+		elif hs > 0.3:
+			played = Assets.play(body, "walk")
+		if not played:
+			Assets.play(body, "idle")
+		if down and not Assets.has_clip(body, "downed"):
+			r.rotation.x = lerpf(r.rotation.x, 1.35, clampf(delta * 6.0, 0, 1))
+		elif not down:
+			r.rotation.x = lerpf(r.rotation.x, 0.0, clampf(delta * 6.0, 0, 1))
+		return
 	_phase += delta * hs * 1.9
 	var sw := sin(_phase) * clampf(hs / 4.0, 0, 1)
 	body["legL"].rotation.x = sw * 0.7
@@ -785,8 +949,5 @@ func _puppet(delta: float) -> void:
 	body["armL"].rotation.x = -1.25 - pitch * 0.6
 	body["armR"].rotation.x = -1.2 - pitch * 0.6
 	body["gun"].rotation.x = pitch * 0.6
-	var down := pstate == "downed"
 	r.rotation.x = lerpf(r.rotation.x, 1.35 if down else 0.0, clampf(delta * 6.0, 0, 1))
 	r.position.y = lerpf(r.position.y, 0.3 if down else (-0.25 if crouching else 0.0), clampf(delta * 8.0, 0, 1))
-	name_tag.text = display_name + ("\n+ DOWNED  -  REVIVE +" if down else "")
-	name_tag.modulate = Color(1, 0.3, 0.3) if down else (TEAM_COLORS[slot % TEAM_COLORS.size()] as Color).lightened(0.5)

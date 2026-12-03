@@ -76,15 +76,15 @@ func _ready() -> void:
 				pal = {"uniform": Color(0.1, 0.1, 0.11), "vest": Color(0.16, 0.15, 0.14), "skin": Color(0.12, 0.12, 0.12), "helmet": Color(0.08, 0.08, 0.08), "boots": Color(0.05, 0.05, 0.05), "extra": Color(0.7, 0.05, 0.05)}
 			elif etype == "jugg":
 				pal = {"uniform": Color(0.12, 0.13, 0.12), "vest": Color(0.1, 0.1, 0.1), "skin": Color(0.6, 0.5, 0.4), "helmet": Color(0.18, 0.19, 0.2), "boots": Color(0.06, 0.06, 0.06)}
-			parts = Models.humanoid(pal, etype == "jugg")
+			parts = Models.humanoid(pal, etype == "jugg", etype)
 			if etype == "jugg":
 				parts["root"].scale = Vector3.ONE * 1.3
 				sh.radius = 0.55
 				sh.height = 2.4
 				cs.position.y = 1.2
 			if etype == "rusher":
-				var knife := Models.box(parts["armR"], Vector3(0.03, 0.05, 0.3), Vector3(0, -0.62, -0.15), Models.mat(Color(0.7, 0.7, 0.72), 0.2, 0.9))
-				knife.rotation.x = 0.0
+				var holder: Node3D = parts["gun"] if parts.has("real") else parts["armR"]
+				Models.box(holder, Vector3(0.03, 0.05, 0.3), Vector3(0, -0.62, -0.15) if not parts.has("real") else Vector3(0, 0, -0.15), Models.mat(Color(0.7, 0.7, 0.72), 0.2, 0.9))
 			else:
 				_gun = Models.gun("m60" if etype == "jugg" else ("ak47" if randf() < 0.5 else "m4"))
 				parts["gun"].add_child(_gun)
@@ -312,6 +312,13 @@ func _process(delta: float) -> void:
 		return
 	var spd := (global_position - _last_pos).length() / maxf(delta, 0.001)
 	_last_pos = global_position
+	if parts.has("blink"):
+		var on := fmod(Time.get_ticks_msec() / 1000.0, 0.4) < 0.2
+		parts["blink"].visible = on
+		parts["blink_light"].visible = on
+	if parts.has("real"):
+		_animate(spd)
+		return
 	_phase += delta * spd * (1.6 if etype in ["dog", "c4dog"] else 1.9)
 	var sw := sin(_phase) * clampf(spd / 4.0, 0.0, 1.0)
 	if etype in ["dog", "c4dog"]:
@@ -319,10 +326,6 @@ func _process(delta: float) -> void:
 		for i in legs.size():
 			legs[i].rotation.x = sw * 0.8 * (1 if i % 2 == 0 else -1) * (1 if i < 2 else -1)
 		parts["head"].rotation.x = sin(_phase * 0.5) * 0.1
-		if parts.has("blink"):
-			var on := fmod(Time.get_ticks_msec() / 1000.0, 0.4) < 0.2
-			parts["blink"].visible = on
-			parts["blink_light"].visible = on
 	else:
 		parts["legL"].rotation.x = sw * 0.7
 		parts["legR"].rotation.x = -sw * 0.7
@@ -333,6 +336,37 @@ func _process(delta: float) -> void:
 			parts["armL"].rotation.x = -1.25
 			parts["armR"].rotation.x = -1.2
 		parts["root"].position.y = absf(sw) * 0.04
+
+## Real (rigged) models: pick a clip from movement speed and AI state.
+func _animate(spd: float) -> void:
+	if etype in ["dog", "c4dog"]:
+		if state == 2 and Assets.play(parts, "bite"):
+			return
+		if spd > 0.3:
+			if not Assets.play(parts, "run"):
+				Assets.play(parts, "walk")
+		else:
+			Assets.play(parts, "idle")
+		return
+	if state == 2 and Assets.play(parts, "melee"):
+		return
+	if state == 1:
+		if spd < 0.5 and Assets.play(parts, "shoot"):
+			return
+		var side := global_basis.x.dot((_net_pos - global_position) if not is_host else velocity)
+		if Assets.play(parts, "strafe_r" if side > 0 else "strafe_l"):
+			return
+	if spd > 4.5:
+		if etype == "rusher" and Assets.play(parts, "sprint"):
+			return
+		if Assets.play(parts, "run"):
+			return
+	if spd > 0.3:
+		if etype == "jugg" and Assets.play(parts, "heavy_walk"):
+			return
+		if Assets.play(parts, "walk"):
+			return
+	Assets.play(parts, "idle")
 
 ## all peers: play the death
 func die() -> void:
@@ -349,6 +383,9 @@ func die() -> void:
 		tw.tween_callback(func(): game.fx.explosion(global_position, 9.0))
 		tw.tween_property(r, "scale", Vector3(1, 0.4, 1), 0.2)
 		tw.tween_interval(6.0)
+	elif parts.has("real") and _play_death():
+		tw.tween_interval(4.5)
+		tw.tween_property(r, "position:y", -1.5, 1.5)
 	else:
 		var fall := -PI / 2 if randf() < 0.5 else PI / 2
 		if etype in ["dog", "c4dog"]:
@@ -359,3 +396,18 @@ func die() -> void:
 		tw.tween_interval(4.0)
 		tw.tween_property(r, "position:y", -1.2, 1.5)
 	tw.tween_callback(queue_free)
+
+func _play_death() -> bool:
+	var opts: Array = []
+	for k in parts.get("clips", {}):
+		if str(k).begins_with("death"):
+			opts.append(k)
+	if opts.is_empty():
+		return false
+	var ap: AnimationPlayer = parts["anim"]
+	var clip: String = parts["clips"][opts.pick_random()]
+	var anim := ap.get_animation(clip)
+	if anim:
+		anim.loop_mode = Animation.LOOP_NONE
+	ap.play(clip, 0.1)
+	return true

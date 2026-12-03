@@ -50,6 +50,7 @@ var _projectiles: Array = []
 
 # profile
 var xp := 0
+var last_ip := ""
 var sens := 1.0
 var fov := 80.0
 var _args := {}
@@ -120,11 +121,13 @@ func _load_profile() -> void:
 		sens = cf.get_value("settings", "sens", 1.0)
 		fov = cf.get_value("settings", "fov", 80.0)
 		my_name = cf.get_value("profile", "name", "Player")
+		last_ip = cf.get_value("profile", "last_ip", "")
 
 func save_profile() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("profile", "xp", xp)
 	cf.set_value("profile", "name", my_name)
+	cf.set_value("profile", "last_ip", last_ip)
 	cf.set_value("settings", "sens", sens)
 	cf.set_value("settings", "fov", fov)
 	cf.save("user://oneshot_profile.cfg")
@@ -180,8 +183,23 @@ func join_game(pname: String, ip: String) -> void:
 		return
 	multiplayer.multiplayer_peer = peer
 	my_name = pname
+	last_ip = ip.strip_edges()
 	save_profile()
 	ui.menu_error("Connecting to %s ..." % ip)
+
+## This PC's IPv4 addresses for the lobby screen, Tailscale (100.64.0.0/10) first.
+func host_addresses() -> Array:
+	var ts: Array = []
+	var lan: Array = []
+	for a in IP.get_local_addresses():
+		var parts := a.split(".")
+		if parts.size() != 4 or a.begins_with("127.") or a.begins_with("169.254."):
+			continue
+		if parts[0] == "100" and int(parts[1]) >= 64 and int(parts[1]) <= 127:
+			ts.append({"ip": a, "kind": "Tailscale"})
+		else:
+			lan.append({"ip": a, "kind": "Local network"})
+	return ts + lan
 
 func _on_connected() -> void:
 	register.rpc_id(1, my_name)
@@ -281,6 +299,7 @@ func start_game(m: String, l: Dictionary, rng_seed: int) -> void:
 	nav.navigation_mesh = nm
 	world.add_child(nav)
 	map_info = MapBuilder.build(m, nav, world)
+	print("[overrun] map %s: %d stations, zones %s, %d crate spots" % [m, map_info["stations"].size(), str(map_info["zones"].keys()), map_info["crate_locs"].size()])
 	players_root = Node3D.new()
 	players_root.name = "Players"
 	world.add_child(players_root)
@@ -369,7 +388,7 @@ func price(kind: String, item: String) -> int:
 		"crate":
 			return WeaponDB.CRATE_COST
 		"door":
-			return map_info["doors"][item]["cost"]
+			return map_info["doors"][item]["cost"] if map_info["doors"].has(item) else 999999
 	return 999999
 
 func next_proj_id() -> int:
@@ -468,7 +487,7 @@ func crate_roll(weapon: String, who: int) -> void:
 	crate_busy = true
 	var st := active_crate()
 	var n: Node3D = st["node"]
-	var lid: Node3D = n.get_node("Lid")
+	var lid: Node3D = Assets.find(n, "Lid")
 	var show: Node3D = n.get_node("Show")
 	fx.sound("crate", st["pos"], 4.0)
 	var tw := create_tween()
@@ -513,12 +532,12 @@ func crate_bear(new_loc: int) -> void:
 	fx.sound("bear", st["pos"], 4.0)
 	ui.banner("BYE BYE", "The crate is moving. Points refunded.")
 	var tw := create_tween()
-	tw.tween_property(n.get_node("Lid"), "rotation:x", -1.9, 0.4)
+	tw.tween_property(Assets.find(n, "Lid"), "rotation:x", -1.9, 0.4)
 	tw.tween_property(show, "position:y", 6.0, 2.5).set_ease(Tween.EASE_IN)
 	tw.tween_callback(func():
 		bear.queue_free()
 		show.position.y = 1.1
-		n.get_node("Lid").rotation.x = 0.0
+		Assets.find(n, "Lid").rotation.x = 0.0
 		crate_loc = new_loc
 		_update_crate_visuals()
 		crate_busy = false)
@@ -883,6 +902,7 @@ func _bot_tick() -> void:
 		rpc_buy.rpc_id(1, "perk", "double", [])
 		rpc_buy.rpc_id(1, "equip", "sentry", [])
 		rpc_buy.rpc_id(1, "door", "west", [])
+		rpc_buy.rpc_id(1, "weapon", "m4", ["p226"])
 	if p.equip["sentry"] > 0:
 		p.equip["sentry"] -= 1
 		req_sentry.rpc_id(1, p.global_position + Vector3(2, 0, 0), 0.0)

@@ -54,7 +54,11 @@ static func pivot(parent: Node3D, pos: Vector3, nm: String) -> Node3D:
 
 # ---------------------------------------------------------------- humanoid
 # palette keys: uniform, vest, skin, helmet, boots, extra (optional accent)
-static func humanoid(p: Dictionary, bulky := false) -> Dictionary:
+## variant: "grunt", "rusher", "jugg" or "team". Uses assets/characters/soldier.* when present.
+static func humanoid(p: Dictionary, bulky := false, variant := "grunt") -> Dictionary:
+	var real := _real_humanoid(p, bulky, variant)
+	if not real.is_empty():
+		return real
 	var root := Node3D.new()
 	var uni := mat(p["uniform"], 0.9)
 	var vest := mat(p["vest"], 0.85)
@@ -96,8 +100,71 @@ static func humanoid(p: Dictionary, bulky := false) -> Dictionary:
 	parts["gun"] = mount
 	return parts
 
+static func _real_humanoid(p: Dictionary, bulky: bool, variant: String) -> Dictionary:
+	var model := Assets.scene(["characters/soldier_%s.tscn" % variant, "characters/soldier_%s.glb" % variant,
+		"characters/soldier.tscn", "characters/soldier.glb", "characters/soldier.fbx"])
+	if model == null:
+		return {}
+	var root := Node3D.new()
+	model.rotation.y = PI   # Blender/Mixamo models face +Z; the game faces -Z
+	root.add_child(model)
+	var tex := Assets.texture(["characters/soldier_%s.png" % variant, "characters/soldier_%s.jpg" % variant])
+	if tex:
+		for mi in model.find_children("*", "MeshInstance3D", true, false):
+			for si in mi.mesh.get_surface_count():
+				var m = mi.get_active_material(si)
+				if m is StandardMaterial3D:
+					var d: StandardMaterial3D = m.duplicate()
+					d.albedo_texture = tex
+					mi.set_surface_override_material(si, d)
+	elif variant != "grunt":
+		# no texture variant: tint the whole model toward the placeholder palette
+		Assets.tint(model, p["uniform"].lightened(0.35))
+	if bulky:
+		# visor glow so juggernauts still read at a distance
+		var visor := Assets.attach_to_bone(model, ["head"])
+		if visor:
+			box(visor, Vector3(0.22, 0.04, 0.02), Vector3(0, 0.1, -0.13), mat(Color(1, 0.4, 0.1), 0.3, 0, Color(1, 0.35, 0.05), 4.0))
+	var mount: Node3D = Assets.find(model, "GunMount")
+	if mount == null:
+		var hand := Assets.attach_to_bone(model, ["righthand", "hand_r", "r_hand", "hand.r"])
+		mount = Node3D.new()
+		mount.name = "GunMount"
+		if hand:
+			hand.add_child(mount)
+			mount.rotation_degrees = Vector3(0, 0, -90)
+		else:
+			mount.position = Vector3(0.12, 1.3, -0.42)
+			root.add_child(mount)
+	var ap := Assets.anim_player(model)
+	return {"root": root, "anim": ap, "clips": Assets.clip_map(ap), "gun": mount, "real": true}
+
 # ---------------------------------------------------------------- dog
 static func dog(c4: bool) -> Dictionary:
+	var model := Assets.scene(["animals/dog.glb", "animals/dog.tscn"])
+	if model:
+		var r := Node3D.new()
+		model.rotation.y = PI
+		r.add_child(model)
+		var vest: Node3D = Assets.find(model, "Vest")
+		if vest:
+			vest.visible = c4
+		var out := {"root": r, "anim": Assets.anim_player(model), "real": true}
+		out["clips"] = Assets.clip_map(out["anim"])
+		if c4:
+			var at: Node3D = Assets.find(model, "Blink")
+			if at == null:
+				at = Node3D.new()
+				at.position = Vector3(0, 0.9, 0)
+				r.add_child(at)
+			out["blink"] = box(at, Vector3(0.06, 0.06, 0.06), Vector3.ZERO, mat(Color(1, 0, 0), 0.3, 0, Color(1, 0, 0), 6.0))
+			var bl := OmniLight3D.new()
+			bl.light_color = Color(1, 0.1, 0.05)
+			bl.omni_range = 2.5
+			bl.light_energy = 1.5
+			at.add_child(bl)
+			out["blink_light"] = bl
+		return out
 	var root := Node3D.new()
 	var fur := mat(Color(0.16, 0.12, 0.09), 0.95)
 	var fur2 := mat(Color(0.45, 0.3, 0.18), 0.95)
@@ -135,6 +202,28 @@ static func dog(c4: bool) -> Dictionary:
 
 # ---------------------------------------------------------------- attack heli
 static func heli() -> Dictionary:
+	var model := Assets.scene(["vehicles/heli.glb", "vehicles/heli.tscn"])
+	if model:
+		var r := Node3D.new()
+		model.rotation.y = PI
+		r.add_child(model)
+		var rotor: Node3D = Assets.find(model, "Rotor")
+		var trotor: Node3D = Assets.find(model, "TailRotor")
+		if rotor == null:
+			rotor = Node3D.new()
+			r.add_child(rotor)
+		if trotor == null:
+			trotor = Node3D.new()
+			r.add_child(trotor)
+		var spot_at: Node3D = Assets.find(model, "Spot")
+		if spot_at:
+			var sp := SpotLight3D.new()
+			sp.light_energy = 8.0
+			sp.spot_range = 60.0
+			sp.spot_angle = 14.0
+			sp.rotation.x = -PI / 2
+			spot_at.add_child(sp)
+		return {"root": r, "rotor": rotor, "trotor": trotor, "real": true}
 	var root := Node3D.new()
 	var hull := mat(Color(0.2, 0.23, 0.2), 0.6, 0.4)
 	var dark := mat(Color(0.08, 0.08, 0.08), 0.5, 0.5)
@@ -166,7 +255,31 @@ static func heli() -> Dictionary:
 
 # ---------------------------------------------------------------- guns
 ## Origin = grip; model points down -Z. A "Muzzle" marker sits at the barrel tip.
+## Uses assets/weapons/<id>.glb when present (with optional Muzzle/Sight empties).
 static func gun(id: String, upgraded := false) -> Node3D:
+	var g := Assets.scene(["weapons/%s.glb" % id, "weapons/%s.tscn" % id])
+	if g == null:
+		return _box_gun(id, upgraded)
+	if upgraded:
+		var accent := mat(Color(0.5, 0.1, 0.9), 0.2, 0.6, Color(0.6, 0.15, 1.0), 2.5)
+		var found := false
+		for mi in g.find_children("*", "MeshInstance3D", true, false):
+			for si in mi.mesh.get_surface_count():
+				var m = mi.get_active_material(si)
+				if m and m.resource_name == "upgrade_accent":
+					mi.set_surface_override_material(si, accent)
+					found = true
+		if not found:
+			Assets.tint(g, Color(0.85, 0.7, 1.0))
+	if Assets.find(g, "Muzzle") == null:
+		var bb := Assets.bounds(g)
+		var mz := Marker3D.new()
+		mz.name = "Muzzle"
+		mz.position = Vector3(bb.get_center().x, bb.get_center().y, bb.position.z)
+		g.add_child(mz)
+	return g
+
+static func _box_gun(id: String, upgraded := false) -> Node3D:
 	var cls: String = WeaponDB.LIST[id]["cls"]
 	var root := Node3D.new()
 	var body := mat(Color(0.12, 0.12, 0.13), 0.45, 0.7)

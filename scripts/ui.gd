@@ -20,6 +20,7 @@ var _lobby_lbl: Label
 var _lobby_map: OptionButton
 var _start_btn: Button
 var _lobby_hint: Label
+var _copy_btn: Button
 
 var _wave_lbl: Label
 var _left_lbl: Label
@@ -89,7 +90,17 @@ class Scope extends Control:
 		draw_line(Vector2(c.x + 30, c.y), Vector2(c.x + r, c.y), black, 5)
 		draw_line(Vector2(c.x, c.y + 30), Vector2(c.x, c.y + r), black, 5)
 
+var _title_font: Font
+
 func _ready() -> void:
+	var body_font = Assets.res("fonts/Oswald-Bold.ttf")
+	if body_font is Font:
+		var th := Theme.new()
+		th.default_font = body_font
+		get_window().theme = th
+	var tf = Assets.res("fonts/Teko-SemiBold.ttf")
+	if tf is Font:
+		_title_font = tf
 	_build_menu()
 	_build_lobby()
 	_build_hud()
@@ -102,6 +113,8 @@ func _lbl(parent: Node, text: String, size := 20, col := Color.WHITE, align := H
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", size)
+	if _title_font and size >= 36:
+		l.add_theme_font_override("font", _title_font)
 	l.add_theme_color_override("font_color", col)
 	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
 	l.add_theme_constant_override("outline_size", 6)
@@ -262,6 +275,8 @@ func show_menu() -> void:
 	over.visible = false
 	_menu_msg.text = ""
 	_name_edit.text = game.my_name
+	if game.last_ip != "":
+		_ip_edit.text = game.last_ip
 	_map_opt.select(_map_index(game.map_id))
 	var lv: int = game.level()
 	_profile_lbl.text = "Level %d   •   %d XP" % [lv, game.xp]
@@ -296,6 +311,9 @@ func _build_lobby() -> void:
 	vb.add_child(_lobby_map)
 	_lobby_hint = _lbl(vb, "", 16, Color(0.75, 0.75, 0.75))
 	_lobby_hint.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_copy_btn = _btn(vb, "COPY MY ADDRESS", func():
+		DisplayServer.clipboard_set(_copy_btn.get_meta("ip", ""))
+		_copy_btn.text = "COPIED %s — send it to your friend" % _copy_btn.get_meta("ip", ""), 18)
 	_start_btn = _btn(vb, "START", func(): game.start_match())
 	_btn(vb, "LEAVE", func(): game.leave_game())
 
@@ -305,7 +323,23 @@ func show_lobby() -> void:
 	var host: bool = game.multiplayer.is_server()
 	_start_btn.visible = host
 	_lobby_map.disabled = not host
-	_lobby_hint.text = "Friends join with your IP on port %d (UDP). Tailscale/ZeroTier IP works best — see README." % game.PORT if host else "Waiting for the host to start..."
+	_copy_btn.visible = false
+	if not host:
+		_lobby_hint.text = "Connected. Waiting for the host to start..."
+		return
+	var addrs: Array = game.host_addresses()
+	var t := "Your friend types one of these into JOIN:\n"
+	for a in addrs:
+		t += "   %s   (%s)\n" % [a["ip"], a["kind"]]
+	if addrs.is_empty() or addrs[0]["kind"] != "Tailscale":
+		t += "\nNo Tailscale address found. Install Tailscale and sign in (see README), or use a local address if you're on the same Wi-Fi."
+	else:
+		t += "\nUse the Tailscale one unless you're on the same Wi-Fi."
+	_lobby_hint.text = t
+	if addrs.size() > 0:
+		_copy_btn.visible = true
+		_copy_btn.set_meta("ip", addrs[0]["ip"])
+		_copy_btn.text = "COPY %s" % addrs[0]["ip"]
 
 func update_lobby(l: Dictionary, m: String) -> void:
 	var t := "Players (%d/4):\n" % l.size()

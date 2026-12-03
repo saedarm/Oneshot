@@ -2,16 +2,31 @@
 
 A co-op wave survival FPS for up to 4 players: Modern Warfare 3 Survival mixed with Zombies. Built in Godot 4.7 with GDScript. There are no asset downloads. All geometry, textures and sounds are generated in code, so Blender models and real audio can replace them one at a time.
 
-## Playing with a friend
+## Playing with a friend (Tailscale)
 
-You both need the same build: either `OneShot.exe` or this project opened in Godot 4.7.
+One of you hosts, which means the match runs on that PC, and the other joins. [Tailscale](https://tailscale.com) (free) puts both PCs on a private network over the internet, so there's no router setup or port forwarding.
 
-1. **Get on the same network.** The easiest way is [Tailscale](https://tailscale.com) (free). You both install it and sign in, and you send your friend the `100.x.y.z` address it shows you. Port forwarding also works: forward **UDP 7777** on your router to your PC and give your friend your public IP. On the same LAN, use your local IP.
-2. **Host:** type a name, pick a map and click **HOST GAME**. You land in the lobby.
-3. **Friend:** types your IP in the box next to **JOIN** and clicks it.
-4. **Host** clicks **START** once everyone is in the lobby. Nobody can join after the match starts.
+**One-time setup (about 10 minutes)**
 
-If Windows Firewall asks, allow One Shot on private networks. Without that, nobody can connect to the host.
+1. **Both of you:** install Tailscale from tailscale.com and sign in. A Google or Microsoft account works.
+2. **Host (Sam):** get Wyant onto your network. Either:
+    - **Invite him:** in the Tailscale admin console (login.tailscale.com), go to Users → Invite users. He accepts and signs in, and his PC joins your network.
+    - **Or share just your PC:** go to Machines → the ⋯ menu next to your PC → Share, and send him the link. He only sees your PC, nothing else on your network.
+3. **Check it works:** each of you should see the other PC (or just the shared one) in the Tailscale app, with an address starting with `100.`.
+
+**Every time you play**
+
+1. **Host:** open One Shot → type a name → pick a map → **HOST GAME**. The lobby lists your addresses with the Tailscale one first. Click **COPY 100.x.y.z** and text it to Wyant.
+2. **Wyant:** paste it into the box next to **JOIN** and click it. The game remembers the last address, so next time it's already filled in.
+3. **Host:** click **START** once he's in the lobby. Nobody can join after the match starts.
+
+**If he can't connect**
+
+- The first time you host, Windows asks whether One Shot may use the network. Click **Allow**. If you missed it: Windows Security → Firewall & network protection → Allow an app through firewall → tick **OneShot.exe** for both Private and Public. Tailscale's network sometimes counts as Public.
+- Make sure Tailscale shows **Connected** on both PCs, and that you're both on the same game version. Rebuild or re-download if one of you pulled new code.
+- On the same Wi-Fi, a local address (192.168.x.x) from the lobby list also works without Tailscale.
+
+**How it works:** the host's copy of the game runs the enemies, waves and points, and talks to the other copy over UDP port 7777. Tailscale makes the host's PC reachable at its `100.x` address as if you were on the same LAN, and encrypts the traffic between the two PCs. The host plays with no lag. The joiner's lag is whatever the internet path between your houses is, usually 20–60 ms within the US, which is fine for this game.
 
 ## Controls
 
@@ -57,15 +72,18 @@ scripts/maps.gd     the three maps, procedural materials, lighting, station plac
 scripts/weapons.gd  every weapon, perk and equipment number (edit here to rebalance)
 scripts/models.gd   placeholder models (humanoids, dogs, heli, every gun)
 scripts/fx.gd       tracers, impacts, blood, explosions, decals, sound playback
+scripts/assets.gd   optional real-art loader (falls back to placeholders when a file is missing)
 scripts/ui.gd       menu, lobby, HUD, armory screens, pause, game over
 tools/make_sounds.py  regenerates sounds/*.wav (needs numpy)
 ```
 
 **Netcode:** the host is authoritative for enemies, damage and points. Each player is authoritative for their own movement. Players connect directly over ENet on UDP 7777.
 
-## Swapping in Blender assets
+## Swapping in real art
 
-Every builder in `models.gd` returns a `Node3D`. To use a real model, export a `.glb` from Blender into the project and replace the builder body with `return load("res://models/grunt.glb").instantiate()`. Humanoids also return named pivots (`legL`, `legR`, `armL`, `armR`, `head`, `gun`) for the procedural walk cycle. Name the bones or nodes the same way, or swap in an `AnimationPlayer`. To change a sound, drop a `.wav` into `sounds/` with the same name.
+Drop files into `assets/` with the names listed in [`assets/README.md`](assets/README.md). Each one is optional: when a file is missing, the game keeps using its built-in placeholder, so you can upgrade one gun, one texture or one prop at a time. Sounds work the same way: replace any file in `sounds/` with a `.wav` of the same name.
+
+Before adding big files, run `git lfs install` once (`.gitattributes` already routes `.glb`, `.blend`, `.fbx`, textures and fonts through Git LFS), and log every downloaded asset in `CREDITS.md`.
 
 ## Test flags
 

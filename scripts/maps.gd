@@ -15,6 +15,8 @@ const MAPS := {
 
 var root: Node3D
 var world: Node3D
+var map_id := ""
+var env_only := false   # true when the map geometry comes from assets/maps/<id>.glb
 var mats := {}
 var info := {
 	"stations": [], "zones": {}, "doors": {}, "player_spawns": [],
@@ -25,6 +27,9 @@ static func build(id: String, nav_root: Node3D, world_root: Node3D) -> Dictionar
 	var b := MapBuilder.new()
 	b.root = nav_root
 	b.world = world_root
+	b.map_id = id
+	var custom := Assets.scene(["maps/%s.glb" % id, "maps/%s.tscn" % id])
+	b.env_only = custom != null
 	match id:
 		"village":
 			b._village()
@@ -32,12 +37,18 @@ static func build(id: String, nav_root: Node3D, world_root: Node3D) -> Dictionar
 			b._facility()
 		_:
 			b._dockyard()
+	if custom:
+		b._from_scene(custom)
 	return b.info
 
 # ================================================================= helpers
 func tex_mat(key: String, base: Color, rough := 0.9, metal := 0.0, uv := 0.25, freq := 0.05, contrast := 0.3, bump := 3.0) -> StandardMaterial3D:
 	if mats.has(key):
 		return mats[key]
+	var real := _photo_mat(key, base, metal)
+	if real:
+		mats[key] = real
+		return real
 	var m := StandardMaterial3D.new()
 	var n := FastNoiseLite.new()
 	n.seed = absi(key.hash()) % 10000
@@ -71,7 +82,61 @@ func tex_mat(key: String, base: Color, rough := 0.9, metal := 0.0, uv := 0.25, f
 	mats[key] = m
 	return m
 
-func block(x: float, z: float, w: float, d: float, h: float, m: Material, y0 := 0.0, rot := 0.0, solid := true) -> Node3D:
+## Real textures from assets/textures/<key>/ (albedo/normal/roughness .png or .jpg).
+## Container colors share one "container" folder and are tinted per color.
+func _photo_mat(key: String, base: Color, metal: float) -> StandardMaterial3D:
+	var folder := "container" if key.begins_with("cont_") else key
+	var t := "textures/%s/" % folder
+	var alb := Assets.texture([t + "albedo.png", t + "albedo.jpg"])
+	if alb == null:
+		return null
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = alb
+	if folder == "container":
+		m.albedo_color = base.lightened(0.35)
+	var nrm := Assets.texture([t + "normal.png", t + "normal.jpg"])
+	if nrm:
+		m.normal_enabled = true
+		m.normal_texture = nrm
+	var rough := Assets.texture([t + "roughness.png", t + "roughness.jpg"])
+	m.roughness = 1.0
+	if rough:
+		m.roughness_texture = rough
+	m.metallic = metal
+	var meters := Assets.text(t + "scale.txt").to_float()
+	if meters <= 0.0:
+		meters = 4.0
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = Vector3.ONE / meters
+	return m
+
+## Swaps a box's look for assets/maps/props/<name>.glb, fitted to the box. Returns true if used.
+func _prop(parent: Node3D, pname: String, size: Vector3) -> bool:
+	if pname == "":
+		return false
+	var model := Assets.scene(["maps/props/%s.glb" % pname, "maps/props/%s.tscn" % pname])
+	if model == null:
+		return false
+	var holder := Node3D.new()
+	holder.add_child(model)
+	var bb := Assets.bounds(model)
+	if (bb.size.x > bb.size.z) != (size.x > size.z) and absf(size.x - size.z) > 0.3:
+		model.rotation.y = PI / 2
+	Assets.fit(model, maxf(size.x, maxf(size.y, size.z)))
+	if model.rotation.y != 0.0:
+		model.position = Vector3(model.position.z, model.position.y, -model.position.x)
+	holder.position.y = -size.y * 0.5
+	parent.add_child(holder)
+	return true
+
+## Removes the placeholder box meshes directly under a station/door once a real model is in.
+func _strip_boxes(holder: Node3D) -> void:
+	for c in holder.get_children():
+		if c is MeshInstance3D and c.name != "Beam":
+			c.free()
+
+func block(x: float, z: float, w: float, d: float, h: float, m: Material, y0 := 0.0, rot := 0.0, solid := true, prop := "") -> Node3D:
 	var n: Node3D
 	if solid:
 		var sb := StaticBody3D.new()
@@ -85,12 +150,13 @@ func block(x: float, z: float, w: float, d: float, h: float, m: Material, y0 := 
 		n = sb
 	else:
 		n = Node3D.new()
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(w, h, d)
-	mi.mesh = bm
-	mi.material_override = m
-	n.add_child(mi)
+	if not _prop(n, prop, Vector3(w, h, d)):
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(w, h, d)
+		mi.mesh = bm
+		mi.material_override = m
+		n.add_child(mi)
 	n.position = Vector3(x, y0 + h * 0.5, z)
 	n.rotation.y = rot
 	root.add_child(n)
@@ -176,7 +242,7 @@ func container(x: float, z: float, along_x: bool, col: Color, stack := 1) -> voi
 	for i in stack:
 		var w := 6.0 if along_x else 2.5
 		var d := 2.5 if along_x else 6.0
-		block(x, z, w, d, 2.6, m, i * 2.6)
+		block(x, z, w, d, 2.6, m, i * 2.6, 0.0, true, "container")
 
 func zone(id: String, nice: String, spawns: Array, active := false) -> void:
 	info["zones"][id] = {"spawns": spawns, "active": active}
@@ -202,6 +268,11 @@ func door(id: String, x: float, z: float, along_x: bool, cost: int, opens: Strin
 		else:
 			mi.rotation.x = r
 	Models.box(holder, Vector3(1.0, 1.0, 1.0), Vector3(0.5, 0.5, 0.2), wood, Vector3(0, 0.4, 0))
+	var deb := Assets.scene(["maps/props/debris.glb", "maps/props/debris.tscn"])
+	if deb:
+		_strip_boxes(holder)
+		deb.rotation.y = 0.0 if along_x else PI / 2
+		holder.add_child(deb)
 	label(holder, "%s\nClear debris  [%d]" % [info["zone_names"].get(opens, opens), cost], Vector3(0, 3.6, 0), Color(1, 0.85, 0.5))
 	info["doors"][id] = {"node": holder, "cost": cost, "zone": opens, "pos": Vector3(x, 1.2, z)}
 
@@ -305,6 +376,18 @@ func station(type: String, item: String, x: float, z: float, yaw: float) -> void
 			l.position = Vector3(0, 1.2, 0)
 			holder.add_child(l)
 			info["crate_locs"].append(info["stations"].size())
+	var prop_name: String = {"wall": "wallbuy_board", "armory_weapons": "armory", "armory_equipment": "armory",
+		"perk": "perk_machine", "upgrade": "overcharger", "crate": "crate"}.get(type, "")
+	var model := Assets.scene(["maps/props/%s.glb" % prop_name, "maps/props/%s.tscn" % prop_name])
+	if model:
+		_strip_boxes(holder)
+		holder.add_child(model)
+		if type == "perk":
+			Assets.tint(model, WeaponDB.PERKS[item]["color"], "perk_color", true)
+		if type == "crate" and Assets.find(model, "Lid"):
+			var ours := holder.get_node("Lid")
+			holder.remove_child(ours)
+			ours.free()
 	var front := Vector3(sin(yaw), 0, cos(yaw))
 	info["stations"].append({"type": type, "item": item, "cost": cost, "node": holder, "pos": Vector3(x, 1.0, z) + front * 1.1})
 
@@ -320,13 +403,19 @@ func _beam_mat(c: Color) -> StandardMaterial3D:
 func environment(sky_top: Color, horizon: Color, sun_rot: Vector3, sun_col: Color, sun_e: float, fog_col: Color, fog_d: float, vol_d: float, ambient_e := 0.4) -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
-	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = sky_top
-	sm.sky_horizon_color = horizon
-	sm.ground_horizon_color = horizon.darkened(0.3)
-	sm.ground_bottom_color = horizon.darkened(0.8)
-	sm.sun_angle_max = 20.0
-	sky.sky_material = sm
+	var pano := Assets.texture(["sky/%s.exr" % map_id, "sky/%s.hdr" % map_id, "sky/%s.png" % map_id, "sky/%s.jpg" % map_id])
+	if pano:
+		var pm := PanoramaSkyMaterial.new()
+		pm.panorama = pano
+		sky.sky_material = pm
+	else:
+		var sm := ProceduralSkyMaterial.new()
+		sm.sky_top_color = sky_top
+		sm.sky_horizon_color = horizon
+		sm.ground_horizon_color = horizon.darkened(0.3)
+		sm.ground_bottom_color = horizon.darkened(0.8)
+		sm.sun_angle_max = 20.0
+		sky.sky_material = sm
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
@@ -392,6 +481,8 @@ func frame(ground: Material, wall_m: Material, wall_h: float, south_rail := fals
 # ================================================================= DOCKYARD
 func _dockyard() -> void:
 	environment(Color(0.04, 0.06, 0.14), Color(0.22, 0.24, 0.32), Vector3(-35, 130, 0), Color(0.6, 0.68, 0.95), 0.9, Color(0.16, 0.17, 0.22), 0.008, 0.02, 1.1)
+	if env_only:
+		return
 	var asphalt := tex_mat("asphalt", Color(0.17, 0.17, 0.18), 0.95, 0.0, 0.3, 0.12, 0.35, 2.0)
 	var concrete := tex_mat("concrete", Color(0.42, 0.41, 0.39), 0.9, 0.0, 0.2, 0.06)
 	frame(asphalt, concrete, 5.0, true, ["Warehouse", "Pier"], [1000, 1250])
@@ -419,13 +510,13 @@ func _dockyard() -> void:
 	container(-4, 14, true, cols[2])
 	var barrier := tex_mat("jersey", Color(0.6, 0.58, 0.55), 0.9)
 	for p in [Vector3(16, 0, 22), Vector3(-14, 0, 20), Vector3(30, 0, -6), Vector3(5, 0, 33)]:
-		block(p.x, p.z, 2.5, 0.6, 1.0, barrier)
+		block(p.x, p.z, 2.5, 0.6, 1.0, barrier, 0.0, 0.0, true, "jersey")
 	# warehouse
 	var metal := tex_mat("shed", Color(0.45, 0.47, 0.5), 0.5, 0.6, 0.4, 0.3, 0.3)
 	building(-30, -5, 14, 24, 7, metal, metal, [["e", 5], ["e", -9], ["w", 0], ["n", 0], ["s", 0]], Color(0.9, 0.95, 1.0))
 	var wood := tex_mat("pallet", Color(0.45, 0.33, 0.2), 0.9, 0.0, 0.6)
 	for p in [Vector3(-27, 0, -12), Vector3(-34, 0, 2), Vector3(-26, 0, 3)]:
-		block(p.x, p.z, 1.8, 1.8, 1.4, wood)
+		block(p.x, p.z, 1.8, 1.8, 1.4, wood, 0.0, 0.0, true, "pallet")
 	container(-30, 25, true, cols[3])
 	container(-28, -32, true, cols[4], 2)
 	# pier: crane + containers
@@ -480,6 +571,8 @@ func _house(x: float, z: float, w: float, d: float, h: float, stone: Material, r
 
 func _village() -> void:
 	environment(Color(0.25, 0.3, 0.5), Color(0.95, 0.55, 0.3), Vector3(-12, -60, 0), Color(1.0, 0.65, 0.4), 1.1, Color(0.6, 0.45, 0.4), 0.008, 0.015, 0.5)
+	if env_only:
+		return
 	var dirt := tex_mat("dirt", Color(0.36, 0.3, 0.22), 0.95, 0.0, 0.3, 0.1, 0.4, 3.0)
 	var stone := tex_mat("stone", Color(0.62, 0.57, 0.48), 0.9, 0.0, 0.35, 0.18, 0.35, 6.0)
 	var roof := tex_mat("tiles", Color(0.55, 0.25, 0.15), 0.8, 0.0, 0.8, 0.3, 0.35)
@@ -518,7 +611,7 @@ func _village() -> void:
 		var gz := -20.0 - int(i / 7) * 4.5
 		if absf(gx - 10) < 3 and gz < -32:
 			continue
-		block(gx, gz, 0.8, 0.25, randf_range(0.8, 1.3), grave, 0.0, randf_range(-0.15, 0.15))
+		block(gx, gz, 0.8, 0.25, randf_range(0.8, 1.3), grave, 0.0, randf_range(-0.15, 0.15), true, "grave")
 	block(28, -30, 5, 5, 3.5, stone)
 	block(28, -30, 5.6, 5.6, 0.4, roof, 3.5)
 	var gold := Color(1.0, 0.65, 0.3)
@@ -551,6 +644,8 @@ func _village() -> void:
 # ================================================================= FACILITY
 func _facility() -> void:
 	environment(Color(0.1, 0.12, 0.15), Color(0.3, 0.33, 0.36), Vector3(-50, 30, 0), Color(0.75, 0.8, 0.9), 1.0, Color(0.22, 0.24, 0.27), 0.009, 0.025, 1.0)
+	if env_only:
+		return
 	var ground := tex_mat("grav", Color(0.3, 0.3, 0.28), 0.95, 0.0, 0.4, 0.2, 0.4, 4.0)
 	var concrete := tex_mat("bunker", Color(0.48, 0.48, 0.46), 0.9, 0.0, 0.18, 0.05, 0.3, 4.0)
 	var sand := tex_mat("sandbag", Color(0.5, 0.45, 0.32), 0.95, 0.0, 1.0, 0.4, 0.35, 6.0)
@@ -559,8 +654,8 @@ func _facility() -> void:
 	building(-2, 26, 10, 8, 4, concrete, concrete, [["s", 0], ["n", 2], ["e", 0]], Color(0.8, 0.9, 1.0))
 	building(28, 26, 8, 10, 4, concrete, concrete, [["w", 0], ["s", 0]], Color(0.8, 0.9, 1.0))
 	for p in [Vector3(-12, 0, 10), Vector3(22, 0, 12), Vector3(30, 0, -4), Vector3(0, 0, 2), Vector3(16, 0, -8)]:
-		block(p.x, p.z, 3.5, 1.0, 1.1, sand)
-		block(p.x + 1.4, p.z + 1.3, 1.0, 2.0, 1.1, sand)
+		block(p.x, p.z, 3.5, 1.0, 1.1, sand, 0.0, 0.0, true, "sandbag")
+		block(p.x + 1.4, p.z + 1.3, 1.0, 2.0, 1.1, sand, 0.0, 0.0, true, "sandbag")
 	# watchtower
 	for p in [Vector3(-14, 0, -8), Vector3(-10, 0, -8), Vector3(-14, 0, -4), Vector3(-10, 0, -4)]:
 		block(p.x, p.z, 0.35, 0.35, 7, steel)
@@ -609,3 +704,65 @@ func _facility() -> void:
 	station("wall", "rpg", 2, -38.8, 0)
 	station("wall", "barrett", 25, -15.6, PI)
 	station("crate", "", 34, -28, -PI / 2)
+
+# ================================================================= BLENDER-BUILT MAPS
+## assets/maps/<id>.glb replaces the hand-written layout. Gameplay spots are
+## empties named by convention (see the asset guide):
+##   PlayerSpawn_<n>  Spawn_<zone>_<n>  Door_<zone>_<cost>  Wall_<weaponid>
+##   Perk_<perkid>  Crate_<n>  ArmoryWeapons  ArmoryEquipment  Overcharger
+## Collision comes from -col / -colonly objects in the file (layer 1).
+func _from_scene(model: Node3D) -> void:
+	root.add_child(model)
+	var markers: Array = model.find_children("*", "Node3D", true, false)
+	markers.sort_custom(func(a, b): return str(a.name) < str(b.name))
+	var spawns := {}
+	var doors: Array = []
+	for n in markers:
+		var nm := str(n.name)
+		var parts := nm.split("_")
+		var pos: Vector3 = n.global_position
+		var yaw: float = n.global_rotation.y
+		if nm.begins_with("PlayerSpawn"):
+			info["player_spawns"].append(pos + Vector3.UP * 0.5)
+		elif nm.begins_with("Spawn_") and parts.size() >= 2:
+			var z := parts[1].to_lower()
+			if not spawns.has(z):
+				spawns[z] = []
+			spawns[z].append(pos + Vector3.UP * 0.5)
+		elif nm.begins_with("Door_") and parts.size() >= 3:
+			doors.append([parts[1].to_lower(), int(parts[2]), pos, yaw])
+		elif nm.begins_with("Wall_") and parts.size() >= 2:
+			var wid := nm.substr(5).to_lower()
+			if WeaponDB.LIST.has(wid):
+				station("wall", wid, pos.x, pos.z, yaw)
+		elif nm.begins_with("Perk_") and parts.size() >= 2:
+			var pid := nm.substr(5).to_lower()
+			if WeaponDB.PERKS.has(pid):
+				station("perk", pid, pos.x, pos.z, yaw)
+		elif nm.begins_with("Crate_"):
+			station("crate", "", pos.x, pos.z, yaw)
+		elif nm == "ArmoryWeapons":
+			station("armory_weapons", "", pos.x, pos.z, yaw)
+		elif nm == "ArmoryEquipment":
+			station("armory_equipment", "", pos.x, pos.z, yaw)
+		elif nm == "Overcharger":
+			station("upgrade", "", pos.x, pos.z, yaw)
+	if not spawns.has("yard"):
+		spawns["yard"] = []
+	for z in spawns:
+		zone(z, z.capitalize(), spawns[z], z == "yard")
+	for d in doors:
+		var z: String = d[0]
+		if not info["zones"].has(z):
+			zone(z, z.capitalize(), [], false)
+		var along_x := absf(sin(d[3])) < 0.7
+		door(z, d[2].x, d[2].z, along_x, d[1], z)
+	if info["player_spawns"].is_empty():
+		info["player_spawns"] = [Vector3(0, 1, 0), Vector3(2, 1, 0), Vector3(0, 1, 2), Vector3(2, 1, 2)]
+	var c := Vector3.ZERO
+	for p in info["player_spawns"]:
+		c += p
+	info["center"] = c / info["player_spawns"].size()
+	if info["zones"]["yard"]["spawns"].is_empty():
+		push_warning("Map %s has no Spawn_yard_N empties; enemies will spawn at the player spawn." % map_id)
+		info["zones"]["yard"]["spawns"] = [info["center"] + Vector3(20, 0, 20)]

@@ -8,8 +8,12 @@ var _hole_tex: GradientTexture2D
 var _scorch_tex: GradientTexture2D
 
 func _ready() -> void:
-	_hole_tex = _radial(Color(0.03, 0.03, 0.03, 1.0), Color(0.1, 0.1, 0.1, 0.0))
-	_scorch_tex = _radial(Color(0.02, 0.02, 0.02, 0.9), Color(0.05, 0.04, 0.03, 0.0))
+	_hole_tex = Assets.texture("fx/bullet_hole.png")
+	if _hole_tex == null:
+		_hole_tex = _radial(Color(0.03, 0.03, 0.03, 1.0), Color(0.1, 0.1, 0.1, 0.0))
+	_scorch_tex = Assets.texture("fx/scorch.png")
+	if _scorch_tex == null:
+		_scorch_tex = _radial(Color(0.02, 0.02, 0.02, 0.9), Color(0.05, 0.04, 0.03, 0.0))
 
 func _radial(a: Color, b: Color) -> GradientTexture2D:
 	var g := Gradient.new()
@@ -118,13 +122,14 @@ func flash(pos: Vector3, color := Color(1, 0.75, 0.4), energy := 3.0, rng := 5.0
 	l.light_color = color
 	l.light_energy = energy
 	l.omni_range = rng
+	l.layers = 3
 	add_child(l)
 	l.global_position = pos
 	var tw := create_tween()
 	tw.tween_property(l, "light_energy", 0.0, t)
 	tw.tween_callback(l.queue_free)
 
-func _burst(pos: Vector3, amount: int, color_a: Color, color_b: Color, size: float, vel_min: float, vel_max: float, life: float, grav: float, dir := Vector3.UP, spread := 180.0, emit := 0.0) -> CPUParticles3D:
+func _burst(pos: Vector3, amount: int, color_a: Color, color_b: Color, size: float, vel_min: float, vel_max: float, life: float, grav: float, dir := Vector3.UP, spread := 180.0, emit := 0.0, tex_name := "") -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	p.one_shot = true
 	p.explosiveness = 0.95
@@ -133,6 +138,10 @@ func _burst(pos: Vector3, amount: int, color_a: Color, color_b: Color, size: flo
 	var qm := QuadMesh.new()
 	qm.size = Vector2(size, size)
 	qm.material = _flat_mat(Color.WHITE, emit, true)
+	if tex_name != "":
+		var t := Assets.texture("fx/%s.png" % tex_name)
+		if t:
+			qm.material.albedo_texture = t
 	p.mesh = qm
 	p.direction = dir
 	p.spread = spread
@@ -173,19 +182,19 @@ func _decal(pos: Vector3, normal: Vector3, tex: Texture2D, size: float) -> void:
 			old.queue_free()
 
 func impact(pos: Vector3, normal: Vector3) -> void:
-	_burst(pos + normal * 0.05, 8, Color(1, 0.8, 0.4), Color(1, 0.4, 0.1), 0.04, 3, 7, 0.25, -12, normal, 40, 4.0)
-	_burst(pos + normal * 0.1, 5, Color(0.6, 0.57, 0.5, 0.7), Color(0.5, 0.5, 0.5), 0.35, 0.5, 1.5, 0.7, 0.5, normal, 30)
+	_burst(pos + normal * 0.05, 8, Color(1, 0.8, 0.4), Color(1, 0.4, 0.1), 0.04, 3, 7, 0.25, -12, normal, 40, 4.0, "spark")
+	_burst(pos + normal * 0.1, 5, Color(0.6, 0.57, 0.5, 0.7), Color(0.5, 0.5, 0.5), 0.35, 0.5, 1.5, 0.7, 0.5, normal, 30, 0.0, "smoke")
 	_decal(pos, normal, _hole_tex, 0.12)
 
 func blood(pos: Vector3) -> void:
-	_burst(pos, 14, Color(0.6, 0.02, 0.02), Color(0.3, 0.0, 0.0), 0.12, 1.5, 4.5, 0.45, -9.0)
+	_burst(pos, 14, Color(0.6, 0.02, 0.02), Color(0.3, 0.0, 0.0), 0.12, 1.5, 4.5, 0.45, -9.0, Vector3.UP, 180.0, 0.0, "blood")
 
 func explosion(pos: Vector3, radius: float) -> void:
 	var s := clampf(radius / 5.0, 0.5, 2.0)
 	flash(pos + Vector3.UP, Color(1.0, 0.6, 0.25), 14.0 * s, radius * 3.0, 0.45)
-	_burst(pos, 40, Color(1.0, 0.85, 0.4), Color(0.9, 0.2, 0.0), 1.2 * s, 2, 9 * s, 0.5, 2.0, Vector3.UP, 180, 6.0)
-	_burst(pos, 28, Color(0.25, 0.23, 0.2, 0.9), Color(0.15, 0.15, 0.15), 2.2 * s, 1, 4 * s, 2.2, 1.2, Vector3.UP, 70)
-	_burst(pos, 30, Color(1, 0.8, 0.4), Color(1, 0.3, 0.0), 0.06, 8, 20, 0.8, -14, Vector3.UP, 80, 5.0)
+	_burst(pos, 40, Color(1.0, 0.85, 0.4), Color(0.9, 0.2, 0.0), 1.2 * s, 2, 9 * s, 0.5, 2.0, Vector3.UP, 180, 6.0, "fire")
+	_burst(pos, 28, Color(0.25, 0.23, 0.2, 0.9), Color(0.15, 0.15, 0.15), 2.2 * s, 1, 4 * s, 2.2, 1.2, Vector3.UP, 70, 0.0, "smoke")
+	_burst(pos, 30, Color(1, 0.8, 0.4), Color(1, 0.3, 0.0), 0.06, 8, 20, 0.8, -14, Vector3.UP, 80, 5.0, "spark")
 	_decal(pos + Vector3.UP * 0.1, Vector3.UP, _scorch_tex, radius * 0.9)
 	sound("explosion", pos, 6.0, randf_range(0.85, 1.05), 200.0)
 	if game and game.local_player and is_instance_valid(game.local_player):
